@@ -1,0 +1,9 @@
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+SQLAlchemy==2.0.40
+psycopg[binary]==3.2.6
+paho-mqtt==2.1.0
+ortools==9.12.4544
+httpx==0.28.1
+pydantic==2.11.4
+swagger-ui-bundle==1.1.0
