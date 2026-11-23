@@ -1,38 +1,63 @@
-# System architecture
+# Architecture and data model
 
-## A sensor report from generation to display
+## Runtime
 
-1. A single FastAPI process owns the simulation clock. Every tick selects four devices round-robin. Sample production uses device-specific deposition rates, a diurnal multiplier, elapsed simulated time and seeded random draws. Charge decreases with elapsed time and transmissions. The seeded history represents six prior scenario hours. New observations continue from the seeded state.
-2. Generation updates the physical bin state and creates a network-event outbox record in the same database transaction. The record contains the session epoch, sequence, payload, profile, modelled delay and wall-clock transmission deadline. Dropped reports remain visible as counted outcomes.
-3. Two independent Paho clients connect to Mosquitto. The publisher sends eligible reports on `prishtina/containers/{device}/telemetry`. The subscriber transfers incoming bytes and the callback timestamp onto the application event loop. QoS 1 and the outbox permit redelivery after a disconnect.
-4. Ingestion validates the envelope and rejects duplicates and old epochs. It retains invalid and superseded observations for inspection. An older report cannot refill a container just serviced by a truck. Current valid observations update the displayed bin, resolve cleared alarms or open a new condition.
-5. A bounded latest-snapshot queue per WebSocket client prevents a slow tab from accumulating stale frames. REST commands and simulation ticks use database transactions. A refreshed tab reads current state and automatically reconnects its stream.
+```
+Browser ──HTTPS/HTTP──► Nginx ──/api, /ws──► FastAPI (single process)
+                          │                   ├─ API routers (auth, users, assets, operations, driver, admin, reports)
+                          └─ static SPA       ├─ engine loop (1 s): simulation tick, retention, live snapshot broadcast
+                                              ├─ MQTT publisher ──► Mosquitto ──► MQTT subscriber ─► ingestion
+                                              └─ PostgreSQL + PostGIS (SQLite for native development)
+```
 
-## Database and services
+One FastAPI process owns the simulation clock, the MQTT outbox dispatcher, the ingestion consumer and the API. Endpoints are `async` and share the event loop with the simulation tick, so writes are serialized without distributed locking. Running several backend replicas would require leasing the simulation and dispatcher roles.
 
-| Table | Purpose and relationships |
+## A sensor report end to end
+
+1. Every second the engine adds waste to each active container (`fill_rate` %/h × diurnal factor × acceleration) and drains batteries.
+2. Sensors whose `next_report` is due generate a report. The link emulator of the active profile computes delay and loss; the report is written to the `network_telemetry_events` outbox in the same transaction.
+3. The publisher sends due outbox rows on `prishtina/containers/{id}/telemetry` with QoS 1; a separate subscriber receives them.
+4. Ingestion validates epoch, sequence, device and payload, deduplicates, stores the reading, updates the container, opens or resolves alerts and records processing and end-to-end time.
+5. Every signed-in browser receives a fresh snapshot over the WebSocket each second; pages fetch detail and history over REST.
+
+## Authentication and authorization
+
+| Piece | Implementation |
 | --- | --- |
-| simulation_sessions | Active seed, epoch, counters, virtual time, network settings, comparison, dispatch plan and presentation stage. |
-| containers | Device identifier, neighborhood, physical and observed fill, geographic position, capacity, battery, temperature, connectivity, last sample and last collection. |
-| sensor_readings | Valid and anomalous observations by container and scenario timestamp. |
-| network_telemetry_events | Persistent outbox and outcomes, linked to device and active session. Source time, due time, processing time and end-to-end observations use host time. |
-| vehicles | Position, capacity, load, completed stops, status and cumulative distance. |
-| routes / route_stops | One active assignment per truck, geometry per leg, progress, capacity reservations and ordered stops. |
-| collection_events | Volume actually transferred at each serviced stop, linked to its truck and container. |
-| alerts | Device, condition, severity, scenario timestamp, operator status and active-condition flag. |
+| Passwords | scrypt (N=2¹⁴, r=8, p=1, 16-byte salt) in `users.password_hash` |
+| Sessions | Random 256-bit token in an `HttpOnly`, `SameSite=Strict` cookie; only its SHA-256 is stored in `auth_sessions` with expiry, last-seen, IP and user agent |
+| CSRF | Per-session token returned by `/api/auth/me` and required in `X-CSRF-Token` for non-GET requests, plus an `Origin`/`Host` match |
+| Lockout | `users.failed_logins` / `locked_until` and an in-memory per-address throttle |
+| Roles | `admin`, `dispatcher`, `driver`, `viewer`, enforced by FastAPI dependencies on every route and on the WebSocket |
+| Audit | `audit_log` rows for sign-ins, failures, lockouts and every state change, with JSON details |
 
-Schema initialization uses SQLAlchemy metadata, foreign keys and indexes. PostgreSQL also builds a PostGIS geography index. Restart reuses the current database and pending outbox. Reset clears dependents in foreign-key order, creates a new epoch and reseeds in one transaction. This initial-release schema supports repeatable startup with the delivered version. A changed database schema will require a versioned migration.
+## Data model
 
-The `simulator/` package runs inside the backend process to provide a single clock and deterministic source ordering. Its publisher and subscriber communicate across a real broker TCP connection. The default Compose system has four services. It needs no external MQTT endpoint, geocoder, tiles or routing API.
+| Table | Purpose |
+| --- | --- |
+| `users`, `auth_sessions`, `audit_log` | Accounts, active sessions, audit trail. Survive dataset regeneration. |
+| `simulation_state` | Epoch, message sequence, acceleration, report interval, active and edited link profiles, last benchmark, current draft route plan. |
+| `containers` | Asset data (address, area, location, capacity, waste stream, status, install date) and sensor state (reported and physical fill, battery, temperature, connectivity, schedule). |
+| `sensor_readings` | Valid and invalid readings per container (index on device + time). |
+| `vehicles` | Plate, model, capacity, assigned driver, service status, position, load, operational status. |
+| `routes`, `route_stops` | Route lifecycle (`active` → `completed`/`cancelled`) with creator, timestamps, geometry, progress, distance and volume; stops `pending` → `collected`/`skipped`/`cancelled`. |
+| `collection_events` | Volume collected per stop, linked to vehicle and route. |
+| `alerts` | System and field alerts with `open` → `acknowledged` → `resolved` lifecycle, who and when. |
+| `network_telemetry_events` | MQTT outbox and outcomes: profile, modelled delay, status, stale flag, processing, end-to-end and alert delay. |
+| `app_meta` | Schema version. A database with another version is replaced on start-up (all operational data is synthetic). |
 
 ## Dispatch model
 
-Select eligible, online, unreserved bins in descending observed fill order. Estimate pickup volume as the ceiling of capacity times observed fill fraction. Pack the candidate set within the currently available vehicle capacities. Report capacity-deferred bins. Construct a nearest-neighbor baseline on that packing. Build an OR-Tools capacitated vehicle-routing problem with the same selected bins, starts, depot endpoints, capacity limits and distance matrix. Warm-start it with the baseline and run local search under a two-second solver limit. The result is a feasible heuristic solution. Distance savings can be zero.
+Eligible containers are active, online, at or above the fill threshold and not reserved by an active route. They are packed by estimated volume into the selected available vehicles; containers that do not fit are reported as deferred. A nearest-neighbor baseline is built on that packing and OR-Tools improves it (capacitated VRP, guided by the baseline, 2-second limit) on the same distance matrix. Distances use Dijkstra shortest paths on the bundled directed OSM street graph, or direct distance × 1.25 when the approximate model is selected.
 
-The shared street matrix uses a nearest-vertex connector at each endpoint and directed shortest paths on bundled OSM edges. The fallback multiplies direct metric distance by 1.25 and draws straight segments. Each route includes its return to the depot. Time estimates sum travel at 7 m/s plus 45 seconds per serviced stop across vehicles. They represent fleet work time. Parallel trucks may finish sooner on the scenario clock. The operator must assign a proposed route before starting movement.
+Assigning a route reserves its stops. Vehicles drive along the route geometry at 7 m/s × acceleration, spend 45 s × (1/acceleration) at each stop, transfer up to the planned volume and finally unload at the depot. Drivers can skip pending stops with a reason; dispatchers can cancel a route, which releases pending stops and returns the vehicle to the depot.
 
-Trucks advance by a physical distance budget each tick and interpolate along the corresponding geometry. At a stop the transaction records the volume transferred, updates route progress and loads the truck. A pickup is bounded by physical bin contents, planned demand and remaining capacity. Later deposits or manual fill overrides can leave residual waste. Scenario reset and vehicle reset are explicit operator actions.
+## Seeded history
+
+On first start (and on regeneration) the seeder creates 60 containers in eight neighborhoods, three vehicles with drivers, and replays the chosen number of days in event order: hourly sensor reports through the 5G link model, random sensor outages and glitches, and a daily 07:00 collection shift that plans routes on the last reported fill. Alerts open, get acknowledged by the dispatcher during working hours and resolve when the condition clears, so response-time statistics are meaningful.
 
 ## Operational boundaries
 
-This implementation targets a trusted, single-machine classroom. It runs one scheduler and one ingestion worker. Multiple backend replicas would need distributed leasing and coordination. History accumulates until scenario reset. On-screen event lists show recent records. Clock times in the dashboard use Europe/Belgrade; durations in the network experiment use milliseconds. MQTT communication and local processing are observable, while municipal changes and mobile-network impairments are simulated.
+- Single backend process; see above for scaling.
+- Clock-time display uses Europe/Belgrade; durations in the network views use milliseconds.
+- History older than the retention periods is pruned hourly.

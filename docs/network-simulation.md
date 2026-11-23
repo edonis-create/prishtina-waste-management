@@ -1,19 +1,21 @@
-# Network laboratory
+# 5G network model
 
-## The question for class
+## The question
 
-A reporting bin has just overflowed. How long does the operator wait for an actionable alert, and what happens if that particular report is lost? A useful experiment changes the communication profile while holding the sensor workload constant. The two profiles in this application are editable teaching assumptions. Neither is a measurement of a Kosovo operator.
+A reporting bin has just overflowed. How long does the operator wait for an actionable alert, and what happens if that particular report is lost? A useful experiment changes the communication profile while holding the sensor workload constant. The four profiles in this application are editable, illustrative assumptions. None is a measurement of a Kosovo operator.
 
-MQTT supplies publish/subscribe messaging at the application layer. Mosquitto is a real local broker. The classroom impairment model controls which synthetic messages reach the receiver and when. A suppressed message represents a report unavailable to the application. A real TCP sender can retransmit lost segments, so equating this parameter with a physical packet error rate would misinterpret the experiment. The model omits the 3GPP NR radio stack, including radio scheduling, link adaptation, HARQ, handovers and core-network procedures. [OASIS MQTT 3.1.1, sections 1.1 and 4.3](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html)
+MQTT supplies publish/subscribe messaging at the application layer. Mosquitto is a real local broker. The impairment model controls which synthetic messages reach the receiver and when. A suppressed message represents a report unavailable to the application. A real TCP sender can retransmit lost segments, so equating this parameter with a physical packet error rate would misinterpret the experiment. The model omits the 3GPP NR radio stack, including radio scheduling, link adaptation, HARQ, handovers and core-network procedures. [OASIS MQTT 3.1.1, sections 1.1 and 4.3](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html)
 
 ## Illustrative starting profiles
 
 | Profile | Base one-way delay | Uniform jitter | Suppressed messages | Shared uplink |
 | --- | ---: | ---: | ---: | ---: |
-| 4G-like | 42 ms | ±12 ms | 1.0% | 5 Mbit/s |
-| 5G-like | 16 ms | ±5 ms | 0.5% | 20 Mbit/s |
+| 5G SA (default) | 16 ms | ±5 ms | 0.5% | 20 Mbit/s |
+| 5G URLLC | 4 ms | ±1 ms | 0.01% | 10 Mbit/s |
+| 4G LTE | 42 ms | ±12 ms | 1.0% | 5 Mbit/s |
+| NB-IoT | 1,600 ms | ±400 ms | 1.5% | 0.06 Mbit/s |
 
-The simulation starts on the 5G-like profile. The configuration accepts latency and jitter in milliseconds, loss in percent, and throughput in decimal megabits per second. Profile edits apply to future transmissions. Live aggregates include earlier settings used under the same profile name during this session. The paired replay takes a fresh snapshot of both settings.
+The application runs on the 5G SA profile. Administrators edit, restore and switch profiles in the simulation console; the configuration accepts latency and jitter in milliseconds, loss in percent, and throughput in decimal megabits per second. Profile edits apply to future transmissions. The benchmark takes a fresh snapshot of the selected profiles.
 
 ## Model and units
 
@@ -32,13 +34,13 @@ For scale, a 256-byte report on an otherwise idle 1 Mbit/s link requires 2.048 m
 
 ## Live delivery through Mosquitto
 
-Every simulation tick selects up to four bins to generate reports. Each report's modelled size is the byte length of its compact JSON payload. The source records a wall-clock generation time, computes the delivery deadline and stores an outbox entry. A dropped entry never reaches MQTT. For eligible entries, the publisher checks the outbox approximately every 20 ms and sends each report through Mosquitto at MQTT QoS 1. A separate client subscribes. The telemetry handler validates session, sequence, device and payload before updating readings. The timeout and retry path can resend an outstanding entry. Ingestion deduplicates it, so one successful message adds one reading.
+Each sensor reports on its own schedule (every `SIM_REPORT_INTERVAL` real seconds, ±15%). Each report's modelled size is the byte length of its compact JSON payload. The source records a wall-clock generation time, computes the delivery deadline and stores an outbox entry. A dropped entry never reaches MQTT. For eligible entries, the publisher checks the outbox approximately every 20 ms and sends each report through Mosquitto at MQTT QoS 1. A separate client subscribes. The telemetry handler validates session, sequence, device and payload before updating readings. The timeout and retry path can resend an outstanding entry. Ingestion deduplicates it, so one successful message adds one reading.
 
-Simulation speed accelerates the municipal clock, bin dynamics and vehicle movement. Network delays and backend timings use the host's clock even when the presenter changes that speed. Pausing stops new periodic sensor samples. In-flight messages can still arrive. An unavailable broker leaves eligible entries pending until delivery can resume.
+Process acceleration speeds up bin dynamics, battery drain and vehicle movement; all timestamps, network delays and backend timings use the host's real clock. Pausing stops new periodic sensor samples. In-flight messages can still arrive. An unavailable broker leaves eligible entries pending until delivery can resume.
 
 | Live quantity | Definition and endpoint |
 | --- | --- |
-| Generated | All attempted reports in the active simulation session for the selected profile. A disconnected sensor skips its scheduled report. |
+| Generated | All attempted reports in the rolling 15-minute window (live view) or the chosen period (reports) for the active profile. A disconnected sensor skips its scheduled report. |
 | Delivered, dropped, pending | Accepted by ingestion, deliberately suppressed by the impairment model, and awaiting ingestion, respectively. These counts sum to generated. |
 | Success | `100 × delivered / (delivered + dropped)`. Pending reports enter the denominator when their outcomes become known. |
 | Modelled network latency | Mean computed delay across delivered messages, including queue wait, serialization and jittered base delay. Host dispatch time and MQTT overhead are excluded. |
@@ -49,20 +51,22 @@ Simulation speed accelerates the municipal clock, bin dynamics and vehicle movem
 
 Packet timing depends on where timestamps are taken and which clocks produced them. Here the clients and backend share a host; time adjustments and local load can still change measured values. A mobile network benchmark would require specified endpoints, a clock strategy, traffic conditions and repeated field measurements. [RFC 7679, sections 3.5–3.7](https://www.rfc-editor.org/rfc/rfc7679.html)
 
-## Paired comparison
+## Profile benchmark
 
-The replay runs the same impairment function in virtual time for each profile. Its default workload has 600 messages of 320 bytes, 12 generated together every second, with seed 2026. Each profile starts with an empty queue. Matching message indices receive the same random draws across profiles. Every seventeenth message is an alert probe, starting at index zero, for 36 probes in the default run.
+The benchmark (simulation console) runs the same impairment function in virtual time for each selected profile. Its default workload has 600 messages of 320 bytes, 12 generated together every second, with seed 2026. Each profile starts with an empty queue. Matching message indices receive the same random draws across profiles. Every seventeenth message is an alert probe, starting at index zero, for 36 probes in the default run.
 
-Replay success uses all generated messages. Mean delay and nearest-rank 95th percentile use delivered messages only. A delivered probe supplies a modelled alert latency, and a dropped probe increments missed alerts. Replay staleness counts delivered reports whose modelled delay exceeds 250 ms. Its clock omits the broker, OS, database and browser. The chart data include the first 72 attempts, with gaps for dropped probes or other messages. Summary statistics cover the complete run.
+Replay success uses all generated messages. Mean delay and nearest-rank 95th percentile use delivered messages only. A delivered probe supplies a modelled alert latency, and a dropped probe increments missed alerts. Replay staleness counts delivered reports whose modelled delay exceeds 250 ms. Its clock omits the broker, OS, database and browser. The chart data include the first 120 attempts, with gaps for dropped probes or other messages. Summary statistics cover the complete run.
 
 Running the default workload and settings gives these reference results. Editing the settings or seed changes the results. These numbers measure one synthetic replay.
 
 | Profile | Delivered / generated | Mean delay | 95th percentile | Stale | Mean probe delay | Missed probes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 4G-like | 594 / 600 | 45.28 ms | 57.00 ms | 0 | 44.24 ms | 0 / 36 |
-| 5G-like | 597 / 600 | 16.82 ms | 21.55 ms | 0 | 16.38 ms | 0 / 36 |
+| 5G SA | 597 / 600 | 16.8 ms | 21.5 ms | 0 | 16.4 ms | 0 / 36 |
+| 5G URLLC | 600 / 600 | 5.66 ms | 7.43 ms | 0 | 5.57 ms | 0 / 36 |
+| 4G LTE | 594 / 600 | 45.3 ms | 57.0 ms | 0 | 44.2 ms | 0 / 36 |
+| NB-IoT | 588 / 600 | 1.88 s | 2.33 s | 588 | 1.84 s | 0 / 36 |
 
-## Three experiments
+## Experiments to try
 
 1. **Equal profiles.** Give both profiles identical values and run the same comparison workload. Their modelled results should agree. Repeat without editing the inputs to demonstrate reproducibility.
 2. **Delay only.** Keep loss and throughput equal. Increase the baseline delay on one profile. Observe the change in delivery and alert delay. Check whether either profile still satisfies a plausible municipal deadline.

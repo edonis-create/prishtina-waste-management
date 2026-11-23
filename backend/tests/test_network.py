@@ -1,14 +1,29 @@
+import random
+
 import pytest
-from simulator.network import PROFILES, impair, replay
-from simulator.sensors import sample
+
+from simulator.network import DEFAULT_PROFILE, PROFILES, impair, replay
+from simulator.sensors import deposit, diurnal, drain, local_hour, temperature
 
 
-def test_sensors_are_repeatable_bounded_and_consume_battery():
-    args = (2026, 12, "PR-009", 65, 90, 3600, 1800000000)
-    a = sample(*args)
-    assert a == sample(*args)
-    assert 65 < a[0] < 70 and a[1] < 90 and 5 < a[2] < 35
-    assert sample(1, 2, "PR-001", 99.99, 0, 86400, 1800000000)[:2] == (100, 0)
+def test_sensor_physics_is_bounded():
+    rng = random.Random(1)
+    assert 0.6 < diurnal(0) < 0.7 and 1.3 < diurnal(12) < 1.4
+    added = deposit(2.0, 12, 3600, rng)
+    assert 2.0 * 1.35 * 0.75 <= added <= 2.0 * 1.35 * 1.25
+    assert 5 < temperature(14, rng) < 25
+    assert drain(10, 86400) == pytest.approx(9.94)
+    assert drain(0.00001, 86400, 5) == 0
+    assert 0 <= local_hour(1800000000) < 24
+
+
+def test_default_profile_is_5g():
+    assert DEFAULT_PROFILE == "5G SA" and DEFAULT_PROFILE in PROFILES
+    assert (
+        PROFILES["5G URLLC"]["latency"]
+        < PROFILES["5G SA"]["latency"]
+        < PROFILES["4G LTE"]["latency"]
+    )
 
 
 def test_fifo_serialization_and_jitter():
@@ -23,7 +38,7 @@ def test_fifo_serialization_and_jitter():
 
 @pytest.mark.parametrize("loss,expected", [(0, 600), (100, 0)])
 def test_loss_extremes(loss, expected):
-    p = {**PROFILES["4G-like"], "loss": loss}
+    p = {**PROFILES["4G LTE"], "loss": loss}
     r = replay({"a": p, "b": p}, 2026)
     assert r["results"]["a"] == r["results"]["b"]
     assert r["results"]["a"]["delivered"] == expected

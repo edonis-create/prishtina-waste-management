@@ -1,9 +1,11 @@
 import json
 import time
-from pydantic import BaseModel, Field, ConfigDict
+
+from pydantic import BaseModel, ConfigDict, Field
+
 from simulator.network import STALE_MS, impair
 from .alerts import assess, flag
-from .models import Container, Message, Reading, SessionState
+from .models import Container, Message, Reading, SimState
 
 
 class Sample(BaseModel):
@@ -17,13 +19,16 @@ class Sample(BaseModel):
     temp: float
 
 
-def generate(db, state, b, seq, fill, battery, temp, now=None):
+def generate(db, state, b, fill, battery, temp, now=None):
+    """Queue one sensor report in the outbox after applying the active link profile."""
     now = time.time() if now is None else now
+    state.seq += 1
+    seq = state.seq
     payload = Sample(
         epoch=state.epoch,
         seq=seq,
         device=b.id,
-        ts=state.clock,
+        ts=now,
         fill=round(fill, 3),
         battery=round(battery, 4),
         temp=temp,
@@ -58,7 +63,7 @@ def ingest(db, payload, received=None):
     entered = time.time()
     start = time.perf_counter()
     msg = Sample.model_validate(payload)
-    state = db.get(SessionState, 1)
+    state = db.get(SimState, 1)
     if not state or msg.epoch != state.epoch:
         return False
     row = db.get(Message, msg.seq)
@@ -70,6 +75,8 @@ def ingest(db, payload, received=None):
     ):
         return False
     b = db.get(Container, msg.device)
+    if not b:
+        return False
     valid = 0 <= msg.fill <= 100 and -30 <= msg.temp <= 55
     db.add(
         Reading(
@@ -86,7 +93,7 @@ def ingest(db, payload, received=None):
     old = msg.seq < b.floor_seq or msg.seq <= b.last_seq
     row.stale = old or transit > STALE_MS
     opened = False
-    if not old:
+    if not old and b.status != "retired":
         b.last_seq = msg.seq
         opened |= flag(db, b.id, "Delayed telemetry", row.stale, msg.ts)
         opened |= flag(db, b.id, "Abnormal reading", not valid, msg.ts)

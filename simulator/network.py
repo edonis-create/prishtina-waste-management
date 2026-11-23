@@ -1,17 +1,24 @@
-"""Single shared uplink, bounded uniform jitter, application-message loss."""
+"""Radio access link emulator: shared uplink, bounded uniform jitter, application-message loss.
+
+The profiles are illustrative parameter sets, not a 3GPP radio stack.
+"""
 
 import math
 import random
 from statistics import mean
 
 PROFILES = {
-    "4G-like": {"latency": 42.0, "jitter": 12.0, "loss": 1.0, "throughput": 5.0},
-    "5G-like": {"latency": 16.0, "jitter": 5.0, "loss": 0.5, "throughput": 20.0},
+    "5G SA": {"latency": 16.0, "jitter": 5.0, "loss": 0.5, "throughput": 20.0},
+    "5G URLLC": {"latency": 4.0, "jitter": 1.0, "loss": 0.01, "throughput": 10.0},
+    "4G LTE": {"latency": 42.0, "jitter": 12.0, "loss": 1.0, "throughput": 5.0},
+    "NB-IoT": {"latency": 1600.0, "jitter": 400.0, "loss": 1.5, "throughput": 0.06},
 }
+DEFAULT_PROFILE = "5G SA"
 STALE_MS = 250.0
 
 
 def impair(profile, seed, seq, generated_ms, free_ms, size):
+    """Return (delay ms, dropped, uplink free time ms) for one message."""
     rng = random.Random(f"{seed}/network/{seq}")
     variation, fate = rng.uniform(-1, 1), rng.random()
     finish = max(generated_ms, free_ms) + size * 8 / (1000 * profile["throughput"])
@@ -20,6 +27,7 @@ def impair(profile, seed, seq, generated_ms, free_ms, size):
 
 
 def replay(profiles, seed, count=600, burst=12):
+    """Run an identical seeded workload through every profile."""
     result = {}
     for name, profile in profiles.items():
         free = 0
@@ -46,7 +54,7 @@ def replay(profiles, seed, count=600, burst=12):
             "stale": sum(t > STALE_MS for t in times),
             "alertDelay": mean(alerts) if alerts else None,
             "missedAlerts": missed,
-            "series": series[:72],
+            "series": series[:120],
         }
     return {
         "seed": seed,

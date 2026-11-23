@@ -1,24 +1,29 @@
-# Delivery verification
+# Verification
 
-## Executed checks
+Checks run for release 2.0.0 on macOS (Apple Silicon) with Docker Desktop 29, 23 November 2026.
+
+## Automated
 
 | Check | Outcome |
 | --- | --- |
-| Python 3.12 tests | 14 passed. The API tests use an isolated SQLite database. Tests exercise validation, resets, stale and invalid readings, alerts, both routing modes, capacities, fleet motion and completed stops. Four upstream deprecation warnings were emitted. |
-| Frontend tests | 5 passed under Vitest and jsdom. They exercise paired comparison submission, alert acknowledgement, emergency fill, reset cancellation and the dashboard with actual Leaflet marker objects, filters, a detail drawer and simulated WebSocket frames. jsdom provides no pixel-layout verification. |
-| Static checks | ESLint, Ruff, TypeScript checking, Vite production build and Docker Compose configuration validation passed. Vite reports a bundle-size advisory for the chart vendor chunk. |
-| Native integration | FastAPI connected to PostgreSQL 17 with PostGIS 3.5 and two MQTT clients connected to Mosquitto 2.0.21. Nginx served the built frontend, local assets, API and WebSocket using the production proxy layout. |
-| Classroom acceptance | A fresh live session visited all seven stages in 308 seconds, excluding a deliberate test pause. The verifier observed overflow, moving vehicles, completed collections, a computed network comparison, a successful restart and a return to manual control. |
-| Live link impairments | At 100% loss the generated test report was dropped. At 0% loss and a 400 ms base delay the next report remained pending initially, then reached ingestion after about 428 ms including local overhead. |
-| Playwright and visual inspection | The five-minute Chromium test is included. Its runner discovered the test, but the execution sandbox denied Chromium's required local socket at browser launch. The cloud-browser preview was also unavailable. No full-browser pass or screenshot-level review is claimed. |
-| Docker execution | Docker Compose parsed the supplied configuration. A Docker daemon was unavailable. Service execution used native processes in the workspace. The container image builds and a disconnected Docker restart remain to be verified on the presentation laptop. |
+| Backend tests (`pytest`, Python 3.12, isolated SQLite) | 29 passed. Cover password hashing and policy, unauthenticated access, sign-in/sign-out, CSRF and cross-origin rejection, lockout and unlock, password change revoking other sessions, role permissions for all four roles, user administration and audit entries, seeded history consistency, deterministic reset, ingestion idempotency, stale/out-of-order/invalid readings, real-time simulation tick and gap capping, routing feasibility (street graph and approximate), the full vehicle lifecycle with skipped stops, route cancellation, container/vehicle management, the dispatch-to-driver flow, field reports, the simulation console, reports and every CSV export, and the authenticated WebSocket. Outbox delivery uses an in-process loopback instead of MQTT. |
+| Frontend unit tests (Vitest + jsdom) | 4 passed: translation and fallback, Albanian coverage of key strings, unit formatting, role routing, localized status components. |
+| Static checks | Ruff (lint + format), ESLint, TypeScript `--noEmit`, Vite production build. Vite reports a size advisory only for the charting vendor chunk. |
+| Translation coverage | Every literal UI string has an Albanian entry (scripted check over `t("…")` calls). |
 
-## A recorded rehearsal
+## Running stack
 
-The solver planned 16 containers. The constrained nearest-neighbor baseline measured 31,289 m and the OR-Tools routes measured 18,159 m. All 16 stops recorded a collection. The 42.0% distance reduction is an observation from this synthetic scenario.
+`docker compose up --build` with PostgreSQL 17 / PostGIS 3.5, Mosquitto 2.0 and Nginx. An existing 1.x database volume was detected and replaced; seeding 14 days of history (about 20,000 readings and network events, 150+ collections, 450+ alerts) took a few seconds.
 
-At the final summary frame the live 5G-like profile had generated 1,160 reports, with 1,152 delivered, four dropped and four pending. Mean model delay was 15.78 ms and mean host-observed end-to-end time was 48.58 ms. Pending reports can finish after the final frame. Host scheduling affects these observations. The paired experiment separately replayed 600 modelled messages per profile.
+Exercised in the in-app browser at 1440×900 and 375×812:
 
-## Reproduce
+- Sign-in page, failed and successful sign-in, sign-out, role-based landing (driver → My route).
+- Dashboard KPIs, live map, priority queue, fleet status, latest alerts, 5G health, 7-day trend.
+- Route planning with the OSM street graph: 21 stops, 23.7 km optimized versus 45.2 km baseline; assign all three routes.
+- Driver view in Albanian: start route, the vehicle drives the street geometry and stops are collected in order with volumes and times.
+- Alert center with acknowledged/resolved history, reports for 7 days, simulation console including a four-profile benchmark, container detail drawer, users and audit log (every action above was recorded).
 
-See the commands in the root README. The packaged ZIP contains the source, a local Git repository and a prebuilt frontend for the native launcher. It excludes virtual environments, node_modules, Docker images and the rehearsal database. First startup creates a new session.
+## Not verified
+
+- The Playwright smoke test (`frontend/tests/e2e/smoke.spec.cjs`) was written but not executed in this session.
+- HTTPS deployment (`COOKIE_SECURE=1`) and multi-user concurrency beyond a few sessions.

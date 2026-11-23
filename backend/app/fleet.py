@@ -1,10 +1,25 @@
+"""Vehicle state machine and movement along assigned road geometry.
+
+Vehicle.status: available -> assigned -> collecting <-> paused -> available
+Route.status:   active -> completed | cancelled
+Stop.status:    pending -> collected | skipped | cancelled
+"""
+
 import math
+
 from sqlalchemy import select
+
 from .alerts import assess
 from .models import Collection, Container, Reading, Route, Stop, Vehicle
 from .roads import metres
 from .routing import MPS, SERVICE, assign
 from .seed import DEPOT
+
+TRANSITIONS = {
+    ("start", "assigned"): "collecting",
+    ("pause", "collecting"): "paused",
+    ("resume", "paused"): "collecting",
+}
 
 
 def position(path, fraction):
@@ -18,37 +33,67 @@ def position(path, fraction):
     return path[-1]
 
 
-def command(db, state, id, action):
+def active_route(db, vehicle_id):
+    return db.scalar(
+        select(Route).where(Route.vehicle == vehicle_id, Route.status == "active")
+    )
+
+
+def cancel(db, state, v):
+    r = active_route(db, v.id)
+    if r:
+        r.status = "cancelled"
+        r.completed_at = state.clock
+        for st in db.scalars(
+            select(Stop).where(Stop.route == r.id, Stop.status == "pending")
+        ):
+            st.status = "cancelled"
+    v.lat, v.lon = DEPOT
+    v.status, v.load = "available", 0
+    if state.plan:
+        state.plan = {
+            **state.plan,
+            "routes": [x for x in state.plan["routes"] if x["vehicle"] != v.id],
+        }
+
+
+def command(db, state, id, action, user=None):
     v = db.get(Vehicle, id)
     if not v:
         raise ValueError("Unknown vehicle.")
     if action == "assign":
-        return assign(db, state, id)
-    if action == "reset":
-        r = db.scalar(select(Route).where(Route.vehicle == v.id))
-        if r:
-            db.query(Stop).filter_by(route=r.id).delete()
-            db.delete(r)
-        v.lat, v.lon = DEPOT
-        v.status, v.load = "Ready", 0
-        state.plan = None
-        return
-    transitions = {
-        ("start", "Assigned"): "Collecting",
-        ("pause", "Collecting"): "Paused",
-        ("resume", "Paused"): "Collecting",
-    }
-    status = transitions.get((action, v.status))
+        return assign(db, state, id, user)
+    if action == "cancel":
+        if v.status == "available":
+            raise ValueError("This vehicle has no active route.")
+        return cancel(db, state, v)
+    status = TRANSITIONS.get((action, v.status))
     if not status:
-        raise ValueError(f"Cannot {action} a vehicle that is {v.status.lower()}.")
+        raise ValueError(f"Cannot {action} a vehicle that is {v.status}.")
+    if action == "start":
+        r = active_route(db, v.id)
+        if r and r.started_at is None:
+            r.started_at = state.clock
     v.status = status
 
 
+def skip(db, state, stop, reason):
+    if stop.status != "pending":
+        raise ValueError("Only pending stops can be skipped.")
+    stop.status = "skipped"
+    stop.note = reason[:255]
+    stop.completed_at = state.clock
+
+
 def advance(db, state, seconds):
-    for v in db.scalars(select(Vehicle).where(Vehicle.status == "Collecting")):
-        r = db.scalar(select(Route).where(Route.vehicle == v.id))
+    """Move collecting vehicles by `seconds` of simulated driving and service time."""
+    for v in db.scalars(select(Vehicle).where(Vehicle.status == "collecting")):
+        r = active_route(db, v.id)
+        if not r:
+            v.status = "available"
+            continue
         budget = seconds
-        while budget > 0 and v.status == "Collecting":
+        while budget > 0 and v.status == "collecting":
             if r.service > 0:
                 used = min(budget, r.service)
                 r.service -= used
@@ -57,6 +102,7 @@ def advance(db, state, seconds):
             length = r.lengths[r.leg]
             move = min(max(0, length - r.along), budget * MPS)
             r.along += move
+            r.travelled += move
             v.travelled += move
             r.remaining = max(0, r.remaining - move)
             budget -= move / MPS
@@ -68,19 +114,28 @@ def advance(db, state, seconds):
             stop = db.scalar(
                 select(Stop).where(Stop.route == r.id, Stop.position == r.leg)
             )
-            if stop:
+            if stop and stop.status == "pending":
                 b = db.get(Container, stop.device)
-                # Planned reservation protects capacity for later stops, even after an override.
-                litres = min(
-                    stop.demand,
-                    math.ceil(b.physical * b.capacity / 100),
-                    v.capacity - v.load,
+                # The planned reservation protects capacity for later stops.
+                litres = max(
+                    0,
+                    min(
+                        stop.demand,
+                        math.ceil(b.physical * b.capacity / 100),
+                        v.capacity - v.load,
+                    ),
                 )
                 b.physical = b.fill = max(0, b.physical - litres / b.capacity * 100)
-                b.collected = b.last = b.physical_at = state.clock
-                b.floor_seq = state.tick * 100 + 100
+                b.collected = b.last = state.clock
+                b.floor_seq = state.seq + 1
                 db.add(
-                    Collection(device=b.id, vehicle=v.id, litres=litres, ts=state.clock)
+                    Collection(
+                        device=b.id,
+                        vehicle=v.id,
+                        route=r.id,
+                        litres=litres,
+                        ts=state.clock,
+                    )
                 )
                 db.add(
                     Reading(
@@ -93,10 +148,19 @@ def advance(db, state, seconds):
                 )
                 v.load += litres
                 v.completed += 1
-                stop.done = True
+                r.litres += litres
+                stop.status, stop.litres, stop.completed_at = (
+                    "collected",
+                    litres,
+                    state.clock,
+                )
                 assess(db, b, state.clock)
                 r.service = SERVICE
-            else:
-                v.status, v.load, r.remaining = "Complete", 0, 0
+            elif not stop:
+                # Final leg: back at the depot, the load is discharged.
+                v.status, v.load = "available", 0
+                r.remaining, r.status, r.completed_at = 0, "completed", state.clock
+                r.leg += 1
+                break
             r.leg += 1
             r.along = 0

@@ -13,7 +13,7 @@ services:
       test: ["CMD-SHELL", "pg_isready -U twin -d waste"]
       interval: 3s
       timeout: 3s
-      retries: 30
+      retries: 40
     restart: unless-stopped
   mqtt:
     image: eclipse-mosquitto:2.0
@@ -27,6 +27,15 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://twin:${DB_PASSWORD:-classroom}@postgres:5432/waste
       MQTT_HOST: mqtt
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@prishtina.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SEED_TEST_USERS: ${SEED_TEST_USERS:-1}
+      SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:-Prishtina2026!}
+      SEED_HISTORY_DAYS: ${SEED_HISTORY_DAYS:-14}
+      SIM_ACCELERATION: ${SIM_ACCELERATION:-10}
+      SIM_REPORT_INTERVAL: ${SIM_REPORT_INTERVAL:-60}
+      SESSION_HOURS: ${SESSION_HOURS:-12}
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
     depends_on:
       postgres:
         condition: service_healthy
@@ -38,7 +47,8 @@ services:
       test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 5s
       timeout: 4s
-      retries: 30
+      retries: 60
+      start_period: 20s
     restart: unless-stopped
   frontend:
     build: ./frontend

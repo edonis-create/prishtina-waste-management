@@ -9,26 +9,33 @@ SERVICE = 45
 MPS = 7
 
 
-def optimize(db, state, threshold, approx=False):
-    vehicles = list(
-        db.scalars(
-            select(Vehicle)
-            .where(Vehicle.status.in_(["Ready", "Complete"]))
-            .order_by(Vehicle.id)
-        )
+def reserved_devices():
+    return (
+        select(Stop.device)
+        .join(Route, Route.id == Stop.route)
+        .where(Stop.status == "pending", Route.status == "active")
     )
+
+
+def optimize(db, state, threshold, approx=False, user=None, only=None):
+    q = select(Vehicle).where(
+        Vehicle.status == "available", Vehicle.service_status == "active"
+    )
+    if only:
+        q = q.where(Vehicle.id.in_(only))
+    vehicles = list(db.scalars(q.order_by(Vehicle.id)))
     if not vehicles:
         raise ValueError(
-            "Release a vehicle or finish its current route before planning."
+            "No vehicle is available. Finish or cancel a route, or return a vehicle to service."
         )
-    reserved = select(Stop.device).where(Stop.done.is_(False))
     bins = list(
         db.scalars(
             select(Container)
             .where(
+                Container.status == "active",
                 Container.online,
                 Container.fill >= threshold,
-                Container.id.not_in(reserved),
+                Container.id.not_in(reserved_devices()),
             )
             .order_by(Container.fill.desc(), Container.id)
         )
@@ -121,6 +128,7 @@ def optimize(db, state, threshold, approx=False):
         routes.append(
             {
                 "vehicle": v.id,
+                "assigned": False,
                 "start": [v.lat, v.lon],
                 "stops": [selected[i].id for i in order],
                 "demands": [demands[i] for i in order],
@@ -143,32 +151,41 @@ def optimize(db, state, threshold, approx=False):
         "model": model.name,
         "routes": routes,
         "time": state.clock,
+        "createdBy": getattr(user, "name", None),
     }
     return state.plan
 
 
-def assign(db, state, vehicle_id):
+def assign(db, state, vehicle_id, user=None):
     if not state.plan:
         raise ValueError("Generate a route plan first.")
     item = next((r for r in state.plan["routes"] if r["vehicle"] == vehicle_id), None)
     v = db.get(Vehicle, vehicle_id)
-    if item is None or v is None or v.status not in ("Ready", "Complete"):
-        raise ValueError("This vehicle has no available plan to assign.")
+    if item is None or v is None:
+        raise ValueError("This vehicle has no route in the current plan.")
+    if item.get("assigned"):
+        raise ValueError("This route is already assigned.")
+    if v.status != "available" or v.service_status != "active":
+        raise ValueError("The vehicle is not available for a new route.")
     if [v.lat, v.lon] != item["start"] or sum(item["demands"]) > v.capacity - v.load:
         raise ValueError("Vehicle state changed. Generate a fresh route plan.")
-    if any(
-        db.get(Container, id).collected
-        and db.get(Container, id).collected >= state.plan["time"]
-        for id in item["stops"]
-    ):
-        raise ValueError("A planned container was collected. Generate a fresh plan.")
-    existing = db.scalar(select(Route).where(Route.vehicle == v.id))
-    if existing:
-        db.query(Stop).filter_by(route=existing.id).delete()
-        db.delete(existing)
-        db.flush()
+    reserved = set(db.scalars(reserved_devices()))
+    for id in item["stops"]:
+        b = db.get(Container, id)
+        if (
+            not b
+            or b.status != "active"
+            or id in reserved
+            or (b.collected and b.collected >= state.plan["time"])
+        ):
+            raise ValueError(
+                "A planned container changed since planning. Generate a fresh plan."
+            )
     route = Route(
         vehicle=v.id,
+        status="active",
+        created_at=state.clock,
+        created_by=getattr(user, "id", None),
         distance=item["distance"],
         remaining=item["distance"],
         leg=0,
@@ -180,4 +197,12 @@ def assign(db, state, vehicle_id):
     db.flush()
     for i, (device, demand) in enumerate(zip(item["stops"], item["demands"])):
         db.add(Stop(route=route.id, position=i, device=device, demand=demand))
-    v.status = "Assigned"
+    v.status = "assigned"
+    state.plan = {
+        **state.plan,
+        "routes": [
+            {**r, "assigned": True} if r["vehicle"] == vehicle_id else r
+            for r in state.plan["routes"]
+        ],
+    }
+    return route
