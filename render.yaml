@@ -1,0 +1,43 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# One Docker web service (web app + API + MQTT broker on localhost) and a Postgres database.
+# Render asks for ADMIN_PASSWORD and SEED_USER_PASSWORD when the Blueprint is first created.
+services:
+  - type: web
+    name: prishtina-smart-waste
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./render/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: prishtina-db
+          property: connectionString
+      - key: ADMIN_EMAIL
+        value: admin@prishtina.local
+      - key: ADMIN_PASSWORD
+        sync: false
+      # Password of the dispatcher, driver and viewer test accounts. Set SEED_TEST_USERS to 0 to skip them.
+      - key: SEED_USER_PASSWORD
+        sync: false
+      - key: SEED_TEST_USERS
+        value: "1"
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: SIM_ACCELERATION
+        value: "10"
+      # Shorter retention keeps a continuously running simulation inside the free 1 GB database.
+      - key: TELEMETRY_RETENTION_DAYS
+        value: "7"
+      - key: READING_RETENTION_DAYS
+        value: "14"
+
+databases:
+  - name: prishtina-db
+    plan: free
+    region: frankfurt
+    postgresMajorVersion: "17"
+    databaseName: waste
+    user: twin

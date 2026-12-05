@@ -93,6 +93,16 @@ Retention: network telemetry older than 30 days and sensor readings older than 6
 - Role checks on every API endpoint and on the WebSocket; the UI hides what a role cannot use.
 - The ports bind to 127.0.0.1. For a shared deployment put the stack behind HTTPS, set `COOKIE_SECURE=1`, change all default passwords and disable the test accounts.
 
+## Deploy on Render
+
+[`render.yaml`](render.yaml) is a Render Blueprint: one Docker web service built from [`render/Dockerfile`](render/Dockerfile) (web app, API and an MQTT broker on localhost in one container) and a Render Postgres database, both on the free plan in Frankfurt.
+
+1. In the Render Dashboard choose **New → Blueprint** and connect this repository.
+2. Enter `ADMIN_PASSWORD` and `SEED_USER_PASSWORD` when asked: private passwords of at least 10 characters with letters and digits. The service refuses to start with the documented default password. They are applied only when the database is first created.
+3. Apply. The first deploy builds the image and seeds the history; the app is then at `https://<service-name>.onrender.com`.
+
+Free-plan limits: the web service sleeps after 15 minutes without traffic (the simulation pauses and the next visit takes about a minute to wake it), and a free database expires 30 days after creation. Choose paid instance types in `render.yaml` or the Dashboard for an always-on deployment. Telemetry retention is shortened to 7 and 14 days there to stay within the free 1 GB database.
+
 ## Architecture
 
 React 18 + TypeScript + Vite (React Router, Zustand, Leaflet, Recharts, Lucide) · FastAPI + Pydantic + SQLAlchemy · PostgreSQL 17 / PostGIS · Mosquitto 2 · OR-Tools · Nginx. See [architecture and data model](docs/architecture.md), [5G network model](docs/network-simulation.md) and [map provenance and licensing](docs/map.md).

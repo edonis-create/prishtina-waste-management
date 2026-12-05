@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from contextlib import contextmanager
 
 from sqlalchemy import create_engine, event, inspect, text
@@ -29,6 +30,8 @@ KNOWN_TABLES = [
 ]
 
 url = os.getenv("DATABASE_URL", "sqlite:///./prishtina.db")
+# Hosted Postgres (e.g. Render) hands out postgres:// URLs; use the installed psycopg 3 driver.
+url = re.sub(r"^postgres(?:ql)?://", "postgresql+psycopg://", url)
 engine = create_engine(
     url,
     pool_pre_ping=True,
